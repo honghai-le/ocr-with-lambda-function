@@ -1,0 +1,6 @@
+# Shell scripts run on Linux (build hosts, CI, Lambda tooling): keep LF line endings
+# even when the repository is checked out on Windows.
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf

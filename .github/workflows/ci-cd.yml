@@ -1,0 +1,96 @@
+# GitHub Actions: test -> build -> deploy to AWS Lambda.
+# Same steps as .gitlab-ci.yml; both call scripts/build_lambda_zip.sh and scripts/deploy.sh.
+#
+# Repository settings -> Secrets and variables -> Actions -> Variables:
+#   AWS_ROLE_ARN                  IAM role trusted for GitHub OIDC (see DEPLOYMENT_TODO.md, CI/CD)
+#   AWS_REGION                    e.g. us-east-1
+#   ANTHROPIC_API_KEY_SECRET_ARN  Secrets Manager ARN of the Anthropic API key
+#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, ARTIFACT_BUCKET   optional
+# Deploys run in the "production" environment: add required reviewers there for a manual approval.
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Lint the SAM template
+        run: |
+          pip install cfn-lint
+          cfn-lint template.yaml
+      - name: Build the Lambda zip
+        run: bash scripts/build_lambda_zip.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lambda-zip
+          path: build/ocr-lambda.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for AWS, no stored access keys
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: lambda-zip
+          path: build
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: pip install aws-sam-cli
+      - name: Deploy
+        run: bash scripts/deploy.sh
+        env:
+          ANTHROPIC_API_KEY_SECRET_ARN: ${{ vars.ANTHROPIC_API_KEY_SECRET_ARN }}
+          STACK_NAME: ${{ vars.STACK_NAME || 'ocr-service' }}
+          OCR_MODEL: ${{ vars.OCR_MODEL || 'opus' }}
+          CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT || 'medium' }}
+          ARTIFACT_BUCKET: ${{ vars.ARTIFACT_BUCKET }}

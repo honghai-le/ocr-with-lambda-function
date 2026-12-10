@@ -1,0 +1,8 @@
+# Runtime dependencies packaged into the Lambda deployment artifact.
+# boto3 is not listed: the AWS Lambda Python runtime already provides it.
+# anthropic, pillow, pydantic-core and jiter ship native wheels: build on Linux
+# (see scripts/build_lambda_zip.sh / DEPLOYMENT_TODO.md), never from a Windows pip install.
+anthropic>=2.19,<3
+openpyxl>=3.1.5,<4
+pypdf>=7.3,<8
+pillow>=12.0,<14

@@ -1,0 +1,92 @@
+# GitLab CI/CD: test -> build -> deploy to AWS Lambda.
+# Same steps as .github/workflows/ci-cd.yml; both call scripts/build_lambda_zip.sh and scripts/deploy.sh.
+#
+# Settings -> CI/CD -> Variables:
+#   AWS_ROLE_ARN                  IAM role trusted for GitLab OIDC (see DEPLOYMENT_TODO.md, CI/CD)
+#                                 or, instead, AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (masked, protected)
+#   AWS_REGION                    e.g. us-east-1
+#   ANTHROPIC_API_KEY_SECRET_ARN  Secrets Manager ARN of the Anthropic API key
+#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, ARTIFACT_BUCKET   optional (defaults below)
+# The deploy job is manual: start it from the pipeline on the default branch.
+
+stages:
+  - test
+  - build
+  - deploy
+
+default:
+  image: python:3.13-slim
+  interruptible: true
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  STACK_NAME: ocr-service
+  OCR_MODEL: opus
+  CLAUDE_EFFORT: medium
+
+cache:
+  key:
+    files:
+      - requirements.txt
+      - requirements-dev.txt
+  paths:
+    - .cache/pip
+
+# One pipeline per change: merge request pipelines for MRs, branch pipelines otherwise.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+test:
+  stage: test
+  script:
+    - pip install -r requirements-dev.txt
+    - pytest --junitxml=report.xml
+  artifacts:
+    when: always
+    reports:
+      junit: report.xml
+
+lint-template:
+  stage: test
+  script:
+    - pip install cfn-lint
+    - cfn-lint template.yaml
+
+build:
+  stage: build
+  script:
+    - bash scripts/build_lambda_zip.sh
+  artifacts:
+    paths:
+      - build/ocr-lambda.zip
+    expire_in: 1 week
+
+deploy:
+  stage: deploy
+  needs: [build]
+  interruptible: false
+  resource_group: production
+  environment:
+    name: production
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: sts.amazonaws.com
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+  before_script:
+    - pip install aws-sam-cli
+    # With AWS_ROLE_ARN set, the AWS SDK used by SAM exchanges the GitLab OIDC token for role credentials.
+    - |
+      if [ -n "${AWS_ROLE_ARN:-}" ]; then
+        export AWS_WEB_IDENTITY_TOKEN_FILE="$(mktemp)"
+        printf '%s' "$AWS_ID_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+        export AWS_ROLE_SESSION_NAME="gitlab-${CI_PROJECT_ID}-${CI_PIPELINE_ID}"
+      fi
+  script:
+    - bash scripts/deploy.sh

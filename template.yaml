@@ -1,0 +1,104 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: OCR for images, scanned PDFs and spreadsheets with Claude.
+
+# Deploy (Linux, macOS, WSL or CI; no Docker needed):
+#   bash scripts/build_lambda_zip.sh   # -> build/ocr-lambda.zip with Linux wheels
+#   bash scripts/deploy.sh             # -> sam deploy of this template
+# The pipelines in .github/workflows/ci-cd.yml and .gitlab-ci.yml run the same two scripts.
+# Do not use `sam build`: the code is already packaged by build_lambda_zip.sh.
+# The stack name must be lowercase: it is used in the S3 bucket name.
+
+Parameters:
+  OcrModel:
+    Type: String
+    Default: opus
+    AllowedValues: [opus, sonnet]
+    Description: Feature flag selecting the Claude model (opus = claude-opus-5-5, sonnet = claude-sonnet-5-5).
+  ClaudeEffort:
+    Type: String
+    Default: medium
+    AllowedValues: [low, medium, high, xhigh, max]
+    Description: Reasoning effort per request. Higher can help dense diagrams but costs more.
+  AnthropicApiKeySecretArn:
+    Type: String
+    Description: ARN of the Secrets Manager secret holding the Anthropic API key.
+
+Resources:
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-documents-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  FailedEventsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600  # 14 days
+
+  OcrFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: build/ocr-lambda.zip
+      Handler: entrypoints.lambda_handler.handler
+      Runtime: python3.13
+      Architectures: [x86_64]
+      MemorySize: 2048
+      Timeout: 900
+      Environment:
+        Variables:
+          OCR_MODEL: !Ref OcrModel
+          CLAUDE_EFFORT: !Ref ClaudeEffort
+          ANTHROPIC_API_KEY_SECRET_ID: !Ref AnthropicApiKeySecretArn
+          OUTPUT_PREFIX: ocr-output/
+          LOG_LEVEL: INFO
+      Policies:
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref AnthropicApiKeySecretArn
+        # Bucket referenced by name, not !Ref, to avoid a circular dependency with the S3 event.
+        - S3ReadPolicy:
+            BucketName: !Sub "${AWS::StackName}-documents-${AWS::AccountId}"
+        - S3WritePolicy:
+            BucketName: !Sub "${AWS::StackName}-documents-${AWS::AccountId}"
+      Events:
+        DocumentUploaded:
+          Type: S3
+          Properties:
+            Bucket: !Ref DocumentsBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: input/
+      FunctionUrlConfig:
+        AuthType: AWS_IAM
+      EventInvokeConfig:
+        MaximumRetryAttempts: 2
+        MaximumEventAgeInSeconds: 3600
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt FailedEventsQueue.Arn
+
+  OcrFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${OcrFunction}"
+      RetentionInDays: 30
+
+Outputs:
+  FunctionName:
+    Value: !Ref OcrFunction
+  FunctionUrl:
+    Description: HTTPS endpoint (IAM auth, SigV4-signed requests).
+    Value: !GetAtt OcrFunctionUrl.FunctionUrl
+  DocumentsBucketName:
+    Description: Upload to input/ in this bucket; results appear under ocr-output/.
+    Value: !Ref DocumentsBucket
+  FailedEventsQueueUrl:
+    Value: !Ref FailedEventsQueue

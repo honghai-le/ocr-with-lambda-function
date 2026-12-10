@@ -1,0 +1,9 @@
+[project]
+name = "ocr-with-lambda-function"
+version = "0.1.0"
+description = "OCR for images, scanned PDFs and spreadsheets with Claude, deployed on AWS Lambda"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
