@@ -224,3 +224,6 @@ __marimo__/
 
 # AWS SAM build output
 .aws-sam/
+
+# PyCharm project settings
+.idea/
