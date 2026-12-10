@@ -3,6 +3,8 @@
 The model is chosen by the OCR_MODEL feature flag ("opus" or "sonnet"). Each alias
 maps to a model ID that can itself be overridden, so a new model release needs a
 configuration change, not a code change.
+
+OCR_FALLBACK ("textract" or "none") picks what reads the file when Claude fails.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ DEFAULT_MODEL_IDS = {
     "sonnet": "claude-sonnet-5-5",
 }
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+FALLBACK_ENGINES = ("textract", "none")
 
 
 class ConfigurationError(ValueError):
@@ -42,6 +45,9 @@ class Settings:
     output_prefix: str
     api_key_secret_id: str | None
     log_level: str
+    ocr_fallback: str = "textract"
+    fallback_cooldown_seconds: int = 60
+    textract_region: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -56,6 +62,10 @@ class Settings:
         effort = env.get("CLAUDE_EFFORT", "medium").strip().lower()
         if effort not in EFFORT_LEVELS:
             raise ConfigurationError(f"CLAUDE_EFFORT must be one of {EFFORT_LEVELS}, got '{effort}'.")
+
+        ocr_fallback = env.get("OCR_FALLBACK", "textract").strip().lower()
+        if ocr_fallback not in FALLBACK_ENGINES:
+            raise ConfigurationError(f"OCR_FALLBACK must be one of {FALLBACK_ENGINES}, got '{ocr_fallback}'.")
 
         return cls(
             model_flag=model_flag,
@@ -77,10 +87,13 @@ class Settings:
             output_prefix=env.get("OUTPUT_PREFIX", "ocr-output/"),
             api_key_secret_id=env.get("ANTHROPIC_API_KEY_SECRET_ID") or None,
             log_level=env.get("LOG_LEVEL", "INFO").upper(),
+            ocr_fallback=ocr_fallback,
+            fallback_cooldown_seconds=_int(env, "FALLBACK_COOLDOWN_SECONDS", 60, minimum=0),
+            textract_region=env.get("TEXTRACT_REGION") or None,
         )
 
 
-def _int(env: Mapping[str, str], name: str, default: int) -> int:
+def _int(env: Mapping[str, str], name: str, default: int, *, minimum: int = 1) -> int:
     raw = env.get(name)
     if raw is None or raw.strip() == "":
         return default
@@ -88,8 +101,8 @@ def _int(env: Mapping[str, str], name: str, default: int) -> int:
         value = int(raw)
     except ValueError as exc:
         raise ConfigurationError(f"{name} must be an integer, got '{raw}'.") from exc
-    if value <= 0:
-        raise ConfigurationError(f"{name} must be positive, got {value}.")
+    if value < minimum:
+        raise ConfigurationError(f"{name} must be at least {minimum}, got {value}.")
     return value
 
 

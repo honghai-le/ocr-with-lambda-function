@@ -1,7 +1,8 @@
 """AWS Lambda entrypoint. Handler setting: entrypoints.lambda_handler.handler
 
 Three ways to call it:
-- S3 trigger: each uploaded object is processed and "<OUTPUT_PREFIX><key>.md" is written.
+- S3 trigger: each uploaded object is processed; "<OUTPUT_PREFIX><key>.md" (the document)
+  and "<OUTPUT_PREFIX><key>.json" (the JSON result with per-segment Markdown) are written.
 - HTTP (Lambda Function URL or API Gateway): returns the Markdown (or JSON with ?format=json).
 - Direct invocation (SDK, Step Functions): returns a JSON result; errors raise.
 """
@@ -24,7 +25,7 @@ from domain.errors import (
 )
 from domain.models import SourceFile
 from entrypoints.bootstrap import Container, get_container
-from entrypoints.presenter import result_status, result_to_dict
+from entrypoints.presenter import result_models, result_status, result_to_dict
 from entrypoints.events import (
     FileRequest,
     InlineFile,
@@ -138,15 +139,23 @@ def _handle_s3_event(event: dict[str, Any], container: Container) -> dict[str, A
         # VisionModelError and unexpected errors propagate so Lambda's async retries
         # and the configured failure destination (DLQ) handle them.
 
+        metadata = {
+            "ocr-status": result_status(result),
+            "ocr-content-type": result.content_type.value,
+            "ocr-models": ",".join(result_models(result)),
+        }
+        # JSON first: a consumer that reacts to the .md object can rely on the .json being there.
+        container.storage.write(
+            ObjectLocation(output_bucket, f"{output_key}.json"),
+            json.dumps(result_to_dict(result), ensure_ascii=False).encode("utf-8"),
+            content_type="application/json",
+            metadata=metadata,
+        )
         container.storage.write(
             ObjectLocation(output_bucket, f"{output_key}.md"),
             result.markdown.encode("utf-8"),
             content_type="text/markdown; charset=utf-8",
-            metadata={
-                "ocr-status": result_status(result),
-                "ocr-content-type": result.content_type.value,
-                "ocr-models": ",".join(sorted({s.model for s in result.segments if s.model})),
-            },
+            metadata=metadata,
         )
         outcomes.append(
             {"key": location.key, "status": result_status(result), "output": f"s3://{output_bucket}/{output_key}.md"}

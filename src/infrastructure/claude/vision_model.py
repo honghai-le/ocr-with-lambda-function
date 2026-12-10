@@ -58,6 +58,8 @@ class ClaudeVisionModel:
             ) from exc
         except anthropic.APIConnectionError as exc:
             raise VisionModelError(f"Could not reach the Claude API: {exc}", retryable=True) from exc
+        except anthropic.APIError as exc:  # any other SDK failure, e.g. a malformed response
+            raise VisionModelError(f"Claude API call failed: {exc}", retryable=False) from exc
         return self._to_segment(message, visual)
 
     def _request_params(self, visual: VisualInput) -> dict[str, Any]:

@@ -5,7 +5,7 @@
 #   AWS_ROLE_ARN                  IAM role trusted for GitHub OIDC (see DEPLOYMENT_TODO.md, CI/CD)
 #   AWS_REGION                    e.g. us-east-1
 #   ANTHROPIC_API_KEY_SECRET_ARN  Secrets Manager ARN of the Anthropic API key
-#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, ARTIFACT_BUCKET   optional
+#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, OCR_FALLBACK, ARTIFACT_BUCKET   optional
 # Deploys run in the "production" environment: add required reviewers there for a manual approval.
 name: CI/CD
 
@@ -93,4 +93,5 @@ jobs:
           STACK_NAME: ${{ vars.STACK_NAME || 'ocr-service' }}
           OCR_MODEL: ${{ vars.OCR_MODEL || 'opus' }}
           CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT || 'medium' }}
+          OCR_FALLBACK: ${{ vars.OCR_FALLBACK || 'textract' }}
           ARTIFACT_BUCKET: ${{ vars.ARTIFACT_BUCKET }}

@@ -97,6 +97,9 @@ class TestHandler:
         assert response["status"] == "ok"
         assert response["markdown"] == "Hello\n"
         assert response["models"] == ["claude-opus-5-5"]
+        assert response["segments"] == [
+            {"label": "image", "title": None, "content_type": "text", "model": "claude-opus-5-5", "markdown": "Hello"}
+        ]
 
     def test_http_returns_markdown(self, container):
         event = {"requestContext": {"http": {}}, "headers": {"content-type": "application/json"},
@@ -134,6 +137,9 @@ class TestHandler:
         assert content_type.startswith("text/markdown")
         assert metadata["ocr-status"] == "ok"
         assert container["value"].process_file.sources[0].filename == "my scan.png"
+        result, json_type, _ = storage.written[("in-bucket", "ocr-output/uploads/my scan.png.json")]
+        assert json_type == "application/json"
+        assert json.loads(result)["segments"][0]["markdown"] == "Hello"
         assert response["results"][0]["status"] == "ok"
 
     def test_s3_event_skips_own_output(self, container):

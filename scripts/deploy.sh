@@ -11,6 +11,7 @@
 #   STACK_NAME       CloudFormation stack name, lowercase       (default ocr-service)
 #   OCR_MODEL        model feature flag: opus | sonnet           (default opus)
 #   CLAUDE_EFFORT    low | medium | high | xhigh | max           (default medium)
+#   OCR_FALLBACK     textract | none: used when Claude fails     (default textract)
 #   ARTIFACT_BUCKET  existing S3 bucket for the uploaded zip     (default: bucket managed by SAM)
 set -euo pipefail
 
@@ -19,6 +20,7 @@ ZIP_PATH="$ROOT/build/ocr-lambda.zip"
 STACK_NAME="${STACK_NAME:-ocr-service}"
 OCR_MODEL="${OCR_MODEL:-opus}"
 CLAUDE_EFFORT="${CLAUDE_EFFORT:-medium}"
+OCR_FALLBACK="${OCR_FALLBACK:-textract}"
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
 
 fail() { echo "deploy: $*" >&2; exit 1; }
@@ -39,6 +41,7 @@ args=(
   --parameter-overrides
   "OcrModel=$OCR_MODEL"
   "ClaudeEffort=$CLAUDE_EFFORT"
+  "OcrFallback=$OCR_FALLBACK"
   "AnthropicApiKeySecretArn=$ANTHROPIC_API_KEY_SECRET_ARN"
 )
 if [[ -n "${ARTIFACT_BUCKET:-}" ]]; then
@@ -47,6 +50,6 @@ else
   args+=(--resolve-s3)
 fi
 
-echo "Deploying stack $STACK_NAME to $REGION (OCR_MODEL=$OCR_MODEL, CLAUDE_EFFORT=$CLAUDE_EFFORT)"
+echo "Deploying stack $STACK_NAME to $REGION (OCR_MODEL=$OCR_MODEL, CLAUDE_EFFORT=$CLAUDE_EFFORT, OCR_FALLBACK=$OCR_FALLBACK)"
 sam deploy "${args[@]}"
 sam list stack-outputs --stack-name "$STACK_NAME" --region "$REGION" --output table

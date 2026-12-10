@@ -20,6 +20,11 @@ Parameters:
     Default: medium
     AllowedValues: [low, medium, high, xhigh, max]
     Description: Reasoning effort per request. Higher can help dense diagrams but costs more.
+  OcrFallback:
+    Type: String
+    Default: textract
+    AllowedValues: [textract, none]
+    Description: What reads the file when Claude fails (rate limit, outage, auth or billing error).
   AnthropicApiKeySecretArn:
     Type: String
     Description: ARN of the Secrets Manager secret holding the Anthropic API key.
@@ -53,6 +58,7 @@ Resources:
         Variables:
           OCR_MODEL: !Ref OcrModel
           CLAUDE_EFFORT: !Ref ClaudeEffort
+          OCR_FALLBACK: !Ref OcrFallback
           ANTHROPIC_API_KEY_SECRET_ID: !Ref AnthropicApiKeySecretArn
           OUTPUT_PREFIX: ocr-output/
           LOG_LEVEL: INFO
@@ -64,6 +70,11 @@ Resources:
             BucketName: !Sub "${AWS::StackName}-documents-${AWS::AccountId}"
         - S3WritePolicy:
             BucketName: !Sub "${AWS::StackName}-documents-${AWS::AccountId}"
+        # Textract fallback. Textract has no resource-level permissions, hence "*".
+        - Statement:
+            - Effect: Allow
+              Action: textract:AnalyzeDocument
+              Resource: "*"
       Events:
         DocumentUploaded:
           Type: S3

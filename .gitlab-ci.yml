@@ -6,7 +6,7 @@
 #                                 or, instead, AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (masked, protected)
 #   AWS_REGION                    e.g. us-east-1
 #   ANTHROPIC_API_KEY_SECRET_ARN  Secrets Manager ARN of the Anthropic API key
-#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, ARTIFACT_BUCKET   optional (defaults below)
+#   STACK_NAME, OCR_MODEL, CLAUDE_EFFORT, OCR_FALLBACK, ARTIFACT_BUCKET   optional (defaults below)
 # The deploy job is manual: start it from the pipeline on the default branch.
 
 stages:
@@ -24,6 +24,7 @@ variables:
   STACK_NAME: ocr-service
   OCR_MODEL: opus
   CLAUDE_EFFORT: medium
+  OCR_FALLBACK: textract
 
 cache:
   key:

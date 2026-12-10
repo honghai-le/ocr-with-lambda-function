@@ -12,10 +12,10 @@ Runtime dependencies go in the Lambda artifact, pinned in [`requirements.txt`](r
 | `openpyxl` | reading `.xlsx` / `.xlsm` | no (pure Python, brings `et-xmlfile`) | **yes** |
 | `pypdf` | splitting PDFs into page chunks | no (pure Python) | **yes** |
 | `pillow` | image conversion, resizing, multi-page TIFF | **yes** (C) | **yes** |
-| `boto3` | S3 and Secrets Manager | no | **no**: the Lambda Python runtime includes it |
+| `boto3` / `botocore` | S3, Secrets Manager, Textract fallback | no | **no**: the Lambda Python runtime includes them |
 | `cryptography` (optional, via `pypdf[crypto]`) | AES-encrypted PDFs that have an empty password | yes | only if you need them |
 
-No system packages are needed: no Tesseract, Poppler, Ghostscript or LibreOffice. Claude reads PDFs (scanned or not) natively, so nothing is rasterised in Lambda.
+No system packages are needed: no Tesseract, Poppler, Ghostscript or LibreOffice. Claude reads PDFs (scanned or not) natively, so nothing is rasterised in Lambda. The Textract fallback is an AWS API call and needs no extra package either.
 
 Tools for building and deploying (on the build machine or CI runner, not in Lambda):
 
@@ -76,6 +76,7 @@ Variables (same names on both):
 | `STACK_NAME` | no | default `ocr-service` |
 | `OCR_MODEL` | no | `opus` (default) or `sonnet` |
 | `CLAUDE_EFFORT` | no | default `medium` |
+| `OCR_FALLBACK` | no | `textract` (default) or `none` |
 | `ARTIFACT_BUCKET` | no | existing bucket for the zip upload |
 
 - [ ] Create an IAM OIDC identity provider in the AWS account:
@@ -115,6 +116,9 @@ aws lambda create-function --function-name ocr-service \
 | `ANTHROPIC_API_KEY_SECRET_ID` | none | Secrets Manager name or ARN of the API key (**required in AWS**) |
 | `CLAUDE_EFFORT` | `medium` | `low` / `medium` / `high` / `xhigh` / `max` |
 | `CLAUDE_ENABLE_FALLBACK` | `true` | retry policy refusals on Anthropic's recommended fallback model |
+| `OCR_FALLBACK` | `textract` | what reads the input when Claude fails: `textract` or `none` |
+| `FALLBACK_COOLDOWN_SECONDS` | `60` | after a Claude failure, skip Claude for this long (0 = try Claude every time) |
+| `TEXTRACT_REGION` | Lambda region | region for Textract calls, if the function's region has no Textract |
 | `CLAUDE_MAX_OUTPUT_TOKENS` | `64000` | output cap per model call |
 | `CLAUDE_TIMEOUT_SECONDS` | `600` | HTTP timeout per call |
 | `CLAUDE_MAX_RETRIES` | `2` | SDK retries for 429/5xx/network errors |
@@ -139,6 +143,7 @@ The template creates these; set them yourself only for a manual deployment.
 - [ ] `secretsmanager:GetSecretValue` on the API key secret (plus `kms:Decrypt` if it uses a customer-managed KMS key)
 - [ ] `s3:GetObject` on the input prefix and `s3:PutObject` on the output prefix (S3 mode, or `s3_uri` requests)
 - [ ] `sqs:SendMessage` on the failure queue, if you configure one
+- [ ] `textract:AnalyzeDocument` (resource `*`; Textract has no resource-level permissions), unless `OCR_FALLBACK=none`
 
 ## 8. Triggers
 
@@ -150,6 +155,7 @@ The template creates these; set them yourself only for a manual deployment.
 ## 9. Network
 
 - [ ] Outbound HTTPS to `api.anthropic.com` is required. Outside a VPC this works by default. Inside a VPC, add a NAT gateway (or an egress proxy): Lambda in a private subnet has no internet access.
+- [ ] The Textract fallback calls `textract.<region>.amazonaws.com`. Inside a VPC, the NAT gateway covers it, or add a Textract interface VPC endpoint.
 
 ## 10. Limits to know
 
@@ -163,10 +169,12 @@ The template creates these; set them yourself only for a manual deployment.
 - [ ] Set **reserved concurrency** on the function so a burst of uploads cannot exceed your Anthropic rate limits (each invocation runs up to `MAX_CONCURRENCY` model calls).
 - [ ] `sonnet` costs half of `opus` per token ($2/$10 vs $4/$20 per million input/output tokens). Spreadsheet cells are converted locally and cost nothing; only images and PDFs call the model.
 - [ ] Watch token usage: every result has `usage` (JSON responses) and the logs record input/output tokens per file.
+- [ ] Textract (fallback) bills per page and has a per-second request quota for `AnalyzeDocument` per account and region. Each invocation sends up to `MAX_CONCURRENCY` pages at a time; the client retries throttled calls, but raise the quota in Service Quotas if many invocations may fall back at once.
 
 ## 12. Observability
 
 - [ ] CloudWatch alarm on the function's `Errors` and `Throttles` metrics, and on messages in the failure queue.
+- [ ] A metric filter on the log message `falling back to aws-textract`, to know when Claude is failing (rate limits, credit balance, key).
 - [ ] Log retention (the template sets 30 days).
 - [ ] File contents are never logged; filenames and token counts are.
 
@@ -184,5 +192,7 @@ aws lambda invoke --function-name <function-name> \
 ```
 
 The bucket and function names are in the stack outputs that `scripts/deploy.sh` prints.
+
+To test the fallback, give a test copy of the function `CLAUDE_OPUS_MODEL_ID=not-a-model` (the Claude API answers 404) and check that `models` in the result lists `aws-textract`.
 
 Check: a table-only file returns only Markdown tables; a scanned letter returns plain text; a diagram returns its extracted structure followed by a **Description**; a blank image returns the "cannot be processed with OCR and LLM-generated content" notice.

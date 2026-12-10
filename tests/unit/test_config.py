@@ -48,3 +48,36 @@ def test_api_key_from_secret(monkeypatch):
 def test_env_key_takes_precedence(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env")
     assert resolve_api_key("arn:secret", FakeSecrets("sk-raw")) is None
+
+
+class TestOcrFallback:
+    def test_textract_by_default(self):
+        settings = Settings.from_env({})
+        assert settings.ocr_fallback == "textract"
+        assert settings.fallback_cooldown_seconds == 60
+        assert settings.textract_region is None
+
+    def test_options(self):
+        env = {"OCR_FALLBACK": "None", "FALLBACK_COOLDOWN_SECONDS": "0", "TEXTRACT_REGION": "eu-west-1"}
+        settings = Settings.from_env(env)
+        assert (settings.ocr_fallback, settings.fallback_cooldown_seconds, settings.textract_region) == (
+            "none",
+            0,
+            "eu-west-1",
+        )
+
+    def test_invalid(self):
+        with pytest.raises(ConfigurationError):
+            Settings.from_env({"OCR_FALLBACK": "tesseract"})
+        with pytest.raises(ConfigurationError):
+            Settings.from_env({"FALLBACK_COOLDOWN_SECONDS": "-1"})
+
+
+@pytest.mark.parametrize("flag, expected", [("textract", "FallbackVisionModel"), ("none", "ClaudeVisionModel")])
+def test_container_wires_the_fallback(monkeypatch, flag, expected):
+    from entrypoints.bootstrap import Container
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    use_case = Container(Settings.from_env({"OCR_FALLBACK": flag})).process_file
+    assert type(use_case._vision_model).__name__ == expected

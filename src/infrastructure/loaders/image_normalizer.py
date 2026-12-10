@@ -60,7 +60,7 @@ class ImageNormalizer:
 
     def _encode(self, image: Image.Image) -> NormalizedImage:
         image = ImageOps.exif_transpose(image)
-        image = _to_opaque(image)
+        image = to_opaque(image)
         if max(image.size) > self._max_long_edge:
             image.thumbnail((self._max_long_edge, self._max_long_edge), Image.Resampling.LANCZOS)
 
@@ -78,7 +78,7 @@ class ImageNormalizer:
             image = image.resize((width * 3 // 4, height * 3 // 4), Image.Resampling.LANCZOS)
 
 
-def _to_opaque(image: Image.Image) -> Image.Image:
+def to_opaque(image: Image.Image) -> Image.Image:
     """Convert to RGB or L, compositing any transparency onto white so dark text stays legible."""
     if image.mode == "1":
         return image.convert("L")

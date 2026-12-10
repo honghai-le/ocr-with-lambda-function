@@ -1,6 +1,6 @@
 """Run the OCR pipeline on a local file (calls the real Claude API).
 
-    PYTHONPATH=src python -m entrypoints.cli path/to/file.pdf [--model sonnet] [--json]
+    PYTHONPATH=src python -m entrypoints.cli path/to/file.pdf [--model sonnet] [--fallback none] [--json]
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", type=Path)
     parser.add_argument("--model", choices=["opus", "sonnet"], help="overrides the OCR_MODEL flag")
+    parser.add_argument(
+        "--fallback", choices=["textract", "none"], help="overrides OCR_FALLBACK (textract needs AWS credentials)"
+    )
     parser.add_argument("--json", action="store_true", help="print the full JSON result")
     args = parser.parse_args(argv)
 
@@ -30,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     env = dict(os.environ)
     if args.model:
         env["OCR_MODEL"] = args.model
+    if args.fallback:
+        env["OCR_FALLBACK"] = args.fallback
     container = Container(Settings.from_env(env))
 
     try:
