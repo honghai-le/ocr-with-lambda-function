@@ -25,6 +25,16 @@ Parameters:
     Default: textract
     AllowedValues: [textract, none]
     Description: What reads the file when Claude fails (rate limit, outage, auth or billing error).
+  ContentRouting:
+    Type: String
+    Default: auto
+    AllowedValues: [auto, "off"]
+    Description: auto reads text pages locally and sends only scans, tables, charts, diagrams and figures to Claude. off sends every PDF page to Claude.
+  ChartFormat:
+    Type: String
+    Default: table
+    AllowedValues: [table, chartjs]
+    Description: How charts read from a workbook's XML are written (a Markdown table, or a Chart.js block).
   AnthropicApiKeySecretArn:
     Type: String
     Description: ARN of the Secrets Manager secret holding the Anthropic API key.
@@ -59,6 +69,8 @@ Resources:
           OCR_MODEL: !Ref OcrModel
           CLAUDE_EFFORT: !Ref ClaudeEffort
           OCR_FALLBACK: !Ref OcrFallback
+          CONTENT_ROUTING: !Ref ContentRouting
+          CHART_FORMAT: !Ref ChartFormat
           ANTHROPIC_API_KEY_SECRET_ID: !Ref AnthropicApiKeySecretArn
           OUTPUT_PREFIX: ocr-output/
           LOG_LEVEL: INFO

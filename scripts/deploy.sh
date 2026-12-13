@@ -12,6 +12,8 @@
 #   OCR_MODEL        model feature flag: opus | sonnet           (default opus)
 #   CLAUDE_EFFORT    low | medium | high | xhigh | max           (default medium)
 #   OCR_FALLBACK     textract | none: used when Claude fails     (default textract)
+#   CONTENT_ROUTING  auto | off: read text pages locally         (default auto)
+#   CHART_FORMAT     table | chartjs: workbook chart output      (default table)
 #   ARTIFACT_BUCKET  existing S3 bucket for the uploaded zip     (default: bucket managed by SAM)
 set -euo pipefail
 
@@ -21,6 +23,8 @@ STACK_NAME="${STACK_NAME:-ocr-service}"
 OCR_MODEL="${OCR_MODEL:-opus}"
 CLAUDE_EFFORT="${CLAUDE_EFFORT:-medium}"
 OCR_FALLBACK="${OCR_FALLBACK:-textract}"
+CONTENT_ROUTING="${CONTENT_ROUTING:-auto}"
+CHART_FORMAT="${CHART_FORMAT:-table}"
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-}}"
 
 fail() { echo "deploy: $*" >&2; exit 1; }
@@ -42,6 +46,8 @@ args=(
   "OcrModel=$OCR_MODEL"
   "ClaudeEffort=$CLAUDE_EFFORT"
   "OcrFallback=$OCR_FALLBACK"
+  "ContentRouting=$CONTENT_ROUTING"
+  "ChartFormat=$CHART_FORMAT"
   "AnthropicApiKeySecretArn=$ANTHROPIC_API_KEY_SECRET_ARN"
 )
 if [[ -n "${ARTIFACT_BUCKET:-}" ]]; then
@@ -50,6 +56,6 @@ else
   args+=(--resolve-s3)
 fi
 
-echo "Deploying stack $STACK_NAME to $REGION (OCR_MODEL=$OCR_MODEL, CLAUDE_EFFORT=$CLAUDE_EFFORT, OCR_FALLBACK=$OCR_FALLBACK)"
+echo "Deploying stack $STACK_NAME to $REGION (OCR_MODEL=$OCR_MODEL, CLAUDE_EFFORT=$CLAUDE_EFFORT, OCR_FALLBACK=$OCR_FALLBACK, CONTENT_ROUTING=$CONTENT_ROUTING)"
 sam deploy "${args[@]}"
 sam list stack-outputs --stack-name "$STACK_NAME" --region "$REGION" --output table

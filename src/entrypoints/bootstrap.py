@@ -7,14 +7,17 @@ from functools import cached_property, lru_cache
 import anthropic
 
 from application.fallback import FallbackVisionModel
+from application.plan_file import PlanFileUseCase
 from application.ports import FileStorage, VisionModel
 from application.process_file import ProcessFileUseCase
+from domain.figures import ChartFormat
 from domain.models import FileType
 from infrastructure.claude.vision_model import ClaudeVisionModel
 from infrastructure.config import Settings
 from infrastructure.loaders.image_loader import ImageLoader
 from infrastructure.loaders.image_normalizer import ImageNormalizer
 from infrastructure.loaders.pdf_loader import PdfLoader
+from infrastructure.loaders.routed_pdf_loader import RoutedPdfLoader
 from infrastructure.loaders.tabular_loaders import CsvLoader, XlsxLoader
 from infrastructure.secrets import resolve_api_key
 from infrastructure.storage import S3FileStorage
@@ -26,6 +29,10 @@ class Container:
 
     @cached_property
     def process_file(self) -> ProcessFileUseCase:
+        return ProcessFileUseCase(self.loaders, self.vision_model, max_concurrency=self.settings.max_concurrency)
+
+    @cached_property
+    def vision_model(self) -> VisionModel:
         s = self.settings
         client = anthropic.Anthropic(
             api_key=resolve_api_key(s.api_key_secret_id),
@@ -43,22 +50,34 @@ class Container:
             vision_model = FallbackVisionModel(
                 vision_model, self._textract_model(), cooldown_seconds=s.fallback_cooldown_seconds
             )
+        return vision_model
+
+    @cached_property
+    def plan_file(self) -> PlanFileUseCase:
+        """The routing dry run: needs no API key, calls no model."""
+        return PlanFileUseCase(self.loaders)
+
+    @cached_property
+    def loaders(self) -> dict:
+        s = self.settings
         normalizer = ImageNormalizer(
             max_long_edge=s.image_max_long_edge,
             max_bytes=s.image_max_bytes,
             max_frames=s.max_pages,
         )
-        loaders = {
+        pdf = PdfLoader(
+            pages_per_chunk=s.pdf_pages_per_chunk,
+            max_chunk_bytes=s.pdf_max_chunk_bytes,
+            max_pages=s.max_pages,
+        )
+        return {
             FileType.IMAGE: ImageLoader(normalizer),
-            FileType.PDF: PdfLoader(
-                pages_per_chunk=s.pdf_pages_per_chunk,
-                max_chunk_bytes=s.pdf_max_chunk_bytes,
-                max_pages=s.max_pages,
+            FileType.PDF: RoutedPdfLoader(pdf, normalizer) if s.content_routing == "auto" else pdf,
+            FileType.SPREADSHEET: XlsxLoader(
+                normalizer, max_images=s.max_pages, chart_format=ChartFormat(s.chart_format)
             ),
-            FileType.SPREADSHEET: XlsxLoader(normalizer, max_images=s.max_pages),
             FileType.CSV: CsvLoader(),
         }
-        return ProcessFileUseCase(loaders, vision_model, max_concurrency=s.max_concurrency)
 
     def _textract_model(self) -> VisionModel:
         import boto3  # provided by the Lambda Python runtime
