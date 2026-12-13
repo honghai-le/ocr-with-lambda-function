@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
+from domain.layout import Grid
 from domain.models import FileType
 
 Box = tuple[float, float, float, float]  # left, bottom, right, top (PDF points)
@@ -26,14 +27,15 @@ class ContentKind(str, Enum):
     BLANK = "blank"  # no text, no figure, no drawing
     TEXT = "text"  # born-digital text and nothing that needs a model
     TEXT_WITH_IMAGES = "text_with_images"  # born-digital text plus raster figures
-    TABLE_LAYOUT = "table_layout"  # text laid out in columns: a table or a multi-column page
-    GRAPHICS = "graphics"  # vector drawing: chart, diagram, ruled table, text drawn as outlines
+    TABLE = "table"  # born-digital table: cells read from word positions (also a sheet's cells)
+    COLUMNS = "columns"  # born-digital text in two to four columns, read column by column
+    TABLE_LAYOUT = "table_layout"  # text in columns that the code cannot split reliably
+    GRAPHICS = "graphics"  # vector drawing: chart, diagram, text drawn as outlines
     SCANNED = "scanned"  # a picture of a page, with or without an invisible OCR layer
     IMAGE_LAYOUT = "image_layout"  # large pictures mixed with real text: slides, posters, brochures
     UNREADABLE_TEXT = "unreadable_text"  # a text layer that does not decode to real characters
     UNCLASSIFIED = "unclassified"  # routing is off: every page goes to Claude as before
     # Spreadsheet parts and single images
-    TABLE = "table"
     CHART = "chart"
     DIAGRAM = "diagram"
     PICTURE = "picture"
@@ -62,11 +64,13 @@ class PageProfile:
     text_chars: int = 0  # visible, non-whitespace characters in the text layer
     invisible_text_chars: int = 0  # characters drawn invisibly (render mode 3): a scanner's OCR layer
     garbage_chars: int = 0  # characters that do not decode to real text
-    tabular_lines: int = 0  # text lines that contain a column-sized gap
+    tabular_lines: int = 0  # text lines split into columns that belong to no grid
     images: tuple[PlacedImage, ...] = ()
-    vector_paths: int = 0  # drawn paths and shadings, page-sized backgrounds excluded
-    shape_boxes: tuple[Box, ...] = ()  # drawn paths with an area (bars, boxes), not rules or underlines
+    vector_paths: int = 0  # drawn paths and shadings outside grids, page-sized backgrounds excluded
+    shape_boxes: tuple[Box, ...] = ()  # drawn paths with an area (bars, boxes) outside grids
     rotation: int = 0
+    grids: tuple[Grid, ...] = ()  # tables and text columns found from word positions
+    table_paths: int = 0  # drawn paths inside grids: borders, rules and cell shading
 
     @property
     def page_area(self) -> float:
@@ -102,8 +106,20 @@ class RoutingThresholds:
     # a small chart drawn with few paths. A single banner or frame does not count.
     min_graphic_shapes: int = 3
     min_graphic_area: float = 0.02
-    # Lines with a column gap at or above this count mean a table or a multi-column layout.
+    # Lines split into columns outside any grid, at or above this count, mean a layout the
+    # code cannot read reliably.
     min_tabular_lines: int = 3
+    # A grid is a table when at least this share of its cells hold text and one of its
+    # columns holds short cells (labels, numbers).
+    min_table_fill: float = 0.5
+    max_short_cell_words: float = 3.0
+    # A grid is text in columns when it is not ruled, has at most this many columns of
+    # about the same width (widest / narrowest), every column holds prose (this many
+    # words per line on average), and this share of its cells hold text.
+    max_text_columns: int = 4
+    max_column_width_ratio: float = 1.5
+    min_column_words: float = 4.0
+    min_column_fill: float = 0.7
     # Pictures smaller than this share of the page are decoration (logos, icons, bullets).
     min_figure_area: float = 0.02
 
@@ -182,13 +198,22 @@ def decide_page(profile: PageProfile, thresholds: RoutingThresholds = RoutingThr
     if graphics is not None:
         return unit(ContentKind.GRAPHICS, Route.VISION, graphics)
 
+    kinds = [classify_grid(grid, t) for grid in profile.grids]
+    if None in kinds:
+        unsure = sum(g.last_line - g.first_line + 1 for g, k in zip(profile.grids, kinds) if k is None)
+        return unit(
+            ContentKind.TABLE_LAYOUT,
+            Route.VISION,
+            f"{unsure} lines in columns that the code cannot split into reliable cells",
+        )
     if profile.tabular_lines >= t.min_tabular_lines:
         return unit(
             ContentKind.TABLE_LAYOUT,
             Route.VISION,
-            f"{profile.tabular_lines} lines split into columns: a table or a multi-column layout",
+            f"{profile.tabular_lines} lines split into columns outside any table",
         )
 
+    kind, layout = _layout_kind(profile.grids, kinds)
     if figures:
         if profile.rotation % 360:
             return unit(
@@ -197,13 +222,51 @@ def decide_page(profile: PageProfile, thresholds: RoutingThresholds = RoutingThr
                 f"{len(figures)} figure(s) on a rotated page, sent whole",
             )
         return unit(
-            ContentKind.TEXT_WITH_IMAGES,
+            ContentKind.TEXT_WITH_IMAGES if kind is ContentKind.TEXT else kind,
             Route.LOCAL_WITH_FIGURES,
-            f"{profile.text_chars} characters of text read locally, {len(figures)} figure(s) to Claude",
+            f"{layout or f'{profile.text_chars} characters of text read locally'}, {len(figures)} figure(s) to Claude",
             figures,
         )
 
+    if layout:
+        return unit(kind, Route.LOCAL, layout)
     return unit(ContentKind.TEXT, Route.LOCAL, f"{profile.text_chars} characters of text, no figures")
+
+
+def classify_grid(grid: Grid, thresholds: RoutingThresholds = RoutingThresholds()) -> ContentKind | None:
+    """TABLE, COLUMNS, or None when the code cannot trust its own reading of the grid."""
+    t = thresholds
+    if grid.columns < 2 or grid.merged or grid.spanning:
+        return None
+    words, widths = grid.column_words, grid.column_widths
+    if (
+        not grid.ruled
+        and grid.columns <= t.max_text_columns
+        and max(widths) <= t.max_column_width_ratio * min(widths)
+        and min(words) >= t.min_column_words
+        and grid.fill_ratio >= t.min_column_fill
+    ):
+        return ContentKind.COLUMNS
+    if grid.fill_ratio >= t.min_table_fill and min(words) <= t.max_short_cell_words:
+        return ContentKind.TABLE
+    return None
+
+
+def _layout_kind(grids: Sequence[Grid], kinds: Sequence[ContentKind | None]) -> tuple[ContentKind, str]:
+    tables = [g for g, k in zip(grids, kinds) if k is ContentKind.TABLE]
+    columns = [g for g, k in zip(grids, kinds) if k is ContentKind.COLUMNS]
+    parts = []
+    if len(tables) == 1:
+        table = tables[0]
+        ruled = "ruled " if table.ruled else ""
+        rows = sum(1 for row in table.rows if any(row))  # empty rows mark wider spacing only
+        parts.append(f"{ruled}table of {rows} rows x {table.columns} columns read from word positions")
+    elif tables:
+        parts.append(f"{len(tables)} tables read from word positions")
+    if columns:
+        parts.append(f"text in {max(g.columns for g in columns)} columns read column by column")
+    kind = ContentKind.TABLE if tables else ContentKind.COLUMNS if columns else ContentKind.TEXT
+    return kind, ", ".join(parts)
 
 
 def _graphics_reason(profile: PageProfile, t: RoutingThresholds) -> str | None:

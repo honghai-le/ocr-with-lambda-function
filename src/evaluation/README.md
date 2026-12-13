@@ -26,12 +26,14 @@ A page counts as correct when its route is exactly the one its kind needs:
 | Labelled kind | Route it needs |
 | --- | --- |
 | `blank` | skip |
-| `text` | local |
+| `text`, `table`, `columns` | local |
 | `text_with_images` | local+figures |
-| anything else | vision |
+| anything else, `table_layout` included | vision |
 
 Routes are ranked skip < local < local+figures < vision. A lower route than needed is
-under-routing, a higher one is over-routing.
+under-routing, a higher one is over-routing. A page labelled `table` that is read
+locally as plain text also counts as under-routed: its route is right, but its rows
+and columns are lost.
 
 ### Output (against expected Markdown)
 
@@ -92,11 +94,13 @@ metrics.
      cropped.
    - A text page with a vector chart is `chart`: the chart is drawn with paths and
      cannot be cropped from its objects.
-   - A table is `table` even if its text is selectable, because the text layer loses
-     rows and columns.
+   - A born-digital table is `table`: the code rebuilds it from where its words sit.
+     If its structure is beyond that (merged cells, a note across the columns), label
+     it `table_layout`: it needs Claude. A scanned table is `scanned`.
+   - Born-digital text in two to four columns is `columns`.
 
    Kinds are the `ContentKind` values:
-   - `blank`, `text`, `text_with_images`
+   - `blank`, `text`, `text_with_images`, `columns`
    - `scanned`, `table`, `table_layout`
    - `chart`, `diagram`, `graphics`
    - `image_layout`, `unreadable_text`, `picture`
@@ -161,21 +165,23 @@ python -m evaluation.cli routing eval/example/manifest.json
 ```
 
 ```text
-Routing on 8 labelled page(s)
+Routing on 10 labelled page(s)
 
   correct route     100.0%
   under-routed        0.0%   content can be lost: target 0
   over-routed         0.0%   sent to Claude without need: costs money
-  reach Claude       75.0%   whole page or its figures
+  reach Claude       50.0%   whole page or its figures
 
 Recall by expected kind (got at least the route it needs):
   blank              100.0%
   chart              100.0%
+  columns            100.0%
   ...
 
 Confusion (expected kind -> predicted kinds):
   chart              graphics 1
-  table              table_layout 1
+  table              table 2
+  columns            columns 1
   ...
 ```
 

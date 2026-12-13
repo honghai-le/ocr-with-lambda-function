@@ -8,7 +8,15 @@ from io import BytesIO
 from openpyxl import Workbook
 from PIL import Image
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject, StreamObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    FloatObject,
+    NameObject,
+    NumberObject,
+    StreamObject,
+)
 
 
 def make_image(size=(200, 100), image_format="PNG", mode="RGB", color="white") -> bytes:
@@ -35,6 +43,9 @@ class PdfPageSpec:
     lines:  (x1, y1, x2, y2) stroked vector lines
     rects:  (x, y, width, height) stroked vector rectangles
     invisible_texts: (x, y, text) lines in text render mode 3, like a scanner's OCR layer
+    form:   (scale, x, y) draws the images, lines and rects inside a form XObject placed
+            with that scale and offset, as many producers do
+    rotation: the page's /Rotate value
     """
 
     texts: list[tuple[float, float, str]] = field(default_factory=list)
@@ -42,6 +53,8 @@ class PdfPageSpec:
     lines: list[tuple[float, float, float, float]] = field(default_factory=list)
     rects: list[tuple[float, float, float, float]] = field(default_factory=list)
     invisible_texts: list[tuple[float, float, str]] = field(default_factory=list)
+    form: tuple[float, float, float] | None = None
+    rotation: int = 0
 
 
 def _pdf_string(text: str) -> bytes:
@@ -78,13 +91,32 @@ def make_rich_pdf(pages: list[PdfPageSpec], width: float = 612, height: float = 
 
     for spec in pages:
         page = writer.add_blank_page(width=width, height=height)
-        ops: list[bytes] = []
+        drawing: list[bytes] = []
         for x, y, w, h in spec.images:
-            ops.append(f"q {w} 0 0 {h} {x} {y} cm /Im1 Do Q".encode())
+            drawing.append(f"q {w} 0 0 {h} {x} {y} cm /Im1 Do Q".encode())
         for x1, y1, x2, y2 in spec.lines:
-            ops.append(f"{x1} {y1} m {x2} {y2} l S".encode())
+            drawing.append(f"{x1} {y1} m {x2} {y2} l S".encode())
         for x, y, w, h in spec.rects:
-            ops.append(f"{x} {y} {w} {h} re S".encode())
+            drawing.append(f"{x} {y} {w} {h} re S".encode())
+        xobjects = {NameObject("/Im1"): image_ref}
+        if spec.form is None:
+            ops = drawing
+        else:
+            form = DecodedStreamObject()
+            form.set_data(b"\n".join(drawing))
+            form.update(
+                {
+                    NameObject("/Type"): NameObject("/XObject"),
+                    NameObject("/Subtype"): NameObject("/Form"),
+                    NameObject("/BBox"): ArrayObject([FloatObject(v) for v in (0, 0, width, height)]),
+                    NameObject("/Resources"): DictionaryObject(
+                        {NameObject("/XObject"): DictionaryObject({NameObject("/Im1"): image_ref})}
+                    ),
+                }
+            )
+            xobjects[NameObject("/Fm1")] = writer._add_object(form)
+            scale, x, y = spec.form
+            ops = [f"q {scale} 0 0 {scale} {x} {y} cm /Fm1 Do Q".encode()]
         for x, y, text in spec.texts:
             ops.append(f"BT /F1 11 Tf {x} {y} Td ".encode() + _pdf_string(text) + b" Tj ET")
         for x, y, text in spec.invisible_texts:
@@ -95,9 +127,11 @@ def make_rich_pdf(pages: list[PdfPageSpec], width: float = 612, height: float = 
         page[NameObject("/Resources")] = DictionaryObject(
             {
                 NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
-                NameObject("/XObject"): DictionaryObject({NameObject("/Im1"): image_ref}),
+                NameObject("/XObject"): DictionaryObject(xobjects),
             }
         )
+        if spec.rotation:
+            page.rotate(spec.rotation)
     buffer = BytesIO()
     writer.write(buffer)
     return buffer.getvalue()

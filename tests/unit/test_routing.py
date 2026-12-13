@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 
 from domain.errors import DocumentReadError, DocumentTooLargeError
+from domain.layout import Grid
 from domain.models import ContentType, Segment, SourceFile, VisualInput, VisualKind
 from domain.routing import (
     ContentKind,
@@ -13,6 +14,7 @@ from domain.routing import (
     PlacedImage,
     Route,
     RoutingThresholds,
+    classify_grid,
     count_garbage,
     count_tabular_lines,
     coverage_ratio,
@@ -87,9 +89,35 @@ class TestDecidePage:
         unit = decide_page(profile(text_chars=800, vector_paths=1, shape_boxes=((50, 50, 560, 740),)))
         assert unit.route is Route.LOCAL
 
-    def test_columns_of_text_go_to_claude(self):
+    def test_lines_in_columns_outside_any_table_go_to_claude(self):
         unit = decide_page(profile(text_chars=300, tabular_lines=6))
         assert (unit.kind, unit.route) == (ContentKind.TABLE_LAYOUT, Route.VISION)
+
+    def test_a_born_digital_table_is_read_locally(self):
+        unit = decide_page(profile(text_chars=400, grids=(grid(TABLE),)))
+        assert (unit.kind, unit.route) == (ContentKind.TABLE, Route.LOCAL)
+        assert unit.reason == "table of 4 rows x 3 columns read from word positions"
+
+    def test_text_in_columns_is_read_locally(self):
+        unit = decide_page(profile(text_chars=2000, grids=(grid([PROSE] * 12),)))
+        assert (unit.kind, unit.route) == (ContentKind.COLUMNS, Route.LOCAL)
+
+    def test_a_grid_the_code_cannot_split_sends_the_page_to_claude(self):
+        unit = decide_page(profile(text_chars=400, grids=(grid(TABLE), grid(TABLE, spanning=1))))
+        assert (unit.kind, unit.route) == (ContentKind.TABLE_LAYOUT, Route.VISION)
+
+    def test_lines_in_columns_beside_a_table_send_the_page_to_claude(self):
+        unit = decide_page(profile(text_chars=400, grids=(grid(TABLE),), tabular_lines=3))
+        assert (unit.kind, unit.route) == (ContentKind.TABLE_LAYOUT, Route.VISION)
+
+    def test_a_table_with_a_photo_sends_only_the_photo(self):
+        unit = decide_page(profile(text_chars=400, grids=(grid(TABLE),), images=(image(100, 100, 300, 250),)))
+        assert (unit.kind, unit.route) == (ContentKind.TABLE, Route.LOCAL_WITH_FIGURES)
+        assert unit.reason == "table of 4 rows x 3 columns read from word positions, 1 figure(s) to Claude"
+
+    def test_a_drawing_beside_a_table_still_goes_to_claude(self):
+        unit = decide_page(profile(text_chars=400, grids=(grid(TABLE),), vector_paths=30))
+        assert (unit.kind, unit.route) == (ContentKind.GRAPHICS, Route.VISION)
 
     def test_text_with_a_photo_sends_only_the_photo(self):
         unit = decide_page(profile(text_chars=900, images=(image(100, 100, 300, 250),)))
@@ -104,6 +132,39 @@ class TestDecidePage:
         strict = RoutingThresholds(min_graphic_paths=5)
         assert decide_page(profile(text_chars=500, vector_paths=6), strict).route is Route.VISION
         assert decide_page(profile(text_chars=500, vector_paths=6)).route is Route.LOCAL
+
+
+TABLE = [("Item", "Qty", "Price"), ("Paper", "12", "4.50"), ("Toner", "2", "61.00"), ("Stapler", "1", "9.90")]
+PROSE = ("Revenue grew in every region", "The board approved the budget")
+
+
+def grid(rows, *, edges=None, ruled=False, spanning=0, merged=0) -> Grid:
+    edges = edges or tuple(72.0 + 150 * c for c in range(len(rows[0]) + 1))
+    return Grid((72, 600, edges[-1], 700), tuple(rows), edges, 0, len(rows) - 1, ruled, spanning, merged)
+
+
+class TestClassifyGrid:
+    def test_short_cells_make_a_table(self):
+        assert classify_grid(grid(TABLE)) is ContentKind.TABLE
+        assert classify_grid(grid(TABLE, ruled=True)) is ContentKind.TABLE
+
+    def test_even_columns_of_prose_are_text_columns(self):
+        assert classify_grid(grid([PROSE] * 12)) is ContentKind.COLUMNS
+
+    def test_a_ruled_grid_is_never_text_columns(self):
+        assert classify_grid(grid([PROSE] * 12, ruled=True)) is None
+        assert classify_grid(grid([("Risk", "The supplier may deliver late")] * 5, ruled=True)) is ContentKind.TABLE
+
+    def test_long_cells_in_uneven_columns_are_unsure(self):
+        rows = [("The supplier may deliver late", "Order from two suppliers at once")] * 5
+        assert classify_grid(grid(rows, edges=(72.0, 150.0, 500.0))) is None
+
+    def test_spanning_or_merged_pieces_are_unsure(self):
+        assert classify_grid(grid(TABLE, spanning=1)) is None
+        assert classify_grid(grid(TABLE, merged=1)) is None
+
+    def test_a_sparse_grid_is_unsure(self):
+        assert classify_grid(grid([("a", "", "", ""), ("", "b", "", ""), ("", "", "c", "")])) is None
 
 
 class TestGeometry:
@@ -134,7 +195,9 @@ class TestGeometry:
 
 # ----------------------------------------------------------------------------- PDF profiling
 
-GRID_ROWS = [[(72, 700 - r * 14, "Item"), (250, 700 - r * 14, "12"), (400, 700 - r * 14, "9.50")] for r in range(4)]
+GRID_ROWS = [[(72, 700 - r * 28, "Item"), (250, 700 - r * 28, "12"), (400, 700 - r * 28, "9.50")] for r in range(4)]
+# A note across the columns in the middle of a table: the code cannot place it in a cell.
+SPANNING_NOTE = (72, 630, "Prices include the delivery to the warehouse")
 
 
 def mixed_pdf() -> bytes:
@@ -145,7 +208,7 @@ def mixed_pdf() -> bytes:
             PdfPageSpec(),  # 3 blank
             PdfPageSpec(texts=prose_lines(10), images=[(100, 100, 300, 250)]),  # 4 text + photo
             PdfPageSpec(texts=[(80, 700, "Start")], lines=[(x, 100, x, 500) for x in range(60, 600, 20)]),  # 5
-            PdfPageSpec(texts=[cell for row in GRID_ROWS for cell in row]),  # 6 table
+            PdfPageSpec(texts=[cell for row in GRID_ROWS for cell in row] + [SPANNING_NOTE]),  # 6 table + note
             PdfPageSpec(images=[(0, 0, 612, 792)], invisible_texts=[(72, 700, "Searchable scan")]),  # 7
         ]
     )
@@ -158,6 +221,30 @@ def routed(**pdf_options) -> RoutedPdfLoader:
     )
 
 
+OFFICE = [("Item", "Qty", "Price"), ("Paper", "12", "4.50"), ("Toner", "2", "61.00"), ("Stapler", "1", "9.90")]
+
+
+def table_page(**spec) -> PdfPageSpec:
+    texts = [(72, 740, "Office supplies")]
+    texts += [(76 + c * 120, 696 - r * 20, cell) for r, row in enumerate(OFFICE) for c, cell in enumerate(row)]
+    return PdfPageSpec(texts=texts, **spec)
+
+
+def cell_borders() -> list[tuple[float, float, float, float]]:
+    """The table's borders drawn cell by cell, as word processors do: 31 short lines."""
+    xs, ys = (72, 192, 312, 432), [710 - r * 20 for r in range(5)]
+    lines = [(a, y, b, y) for y in ys for a, b in zip(xs, xs[1:])]
+    return lines + [(x, ys[r + 1], x, ys[r]) for r in range(4) for x in xs]
+
+
+def columns_page() -> PdfPageSpec:
+    left = ["Sales grew in all four regions", "this year, led by the north.", "", "The team opened two offices"]
+    right = ["Next year the board plans to", "invest in the warehouse and", "faster delivery for customers", "in the south of the country."]
+    texts = [(72, 740, "Annual review")]
+    texts += [(x, 700 - i * 14, line) for x, side in ((72, left), (320, right)) for i, line in enumerate(side) if line]
+    return PdfPageSpec(texts=texts)
+
+
 class TestProfiler:
     def test_measures_page_objects(self):
         with ProfiledPdf(mixed_pdf()) as pdf:
@@ -168,7 +255,7 @@ class TestProfiler:
         assert blank.text_chars == 0 and not blank.images
         assert photo.images[0].box == (100.0, 100.0, 400.0, 350.0)
         assert drawing.vector_paths == 27
-        assert table.tabular_lines == 4
+        assert table.tabular_lines == 0 and [grid.spanning for grid in table.grids] == [1]
         assert ocr_layer.invisible_text_chars == len("Searchablescan") and ocr_layer.text_chars == 0
 
     def test_shapes_are_paths_with_an_area(self):
@@ -194,6 +281,36 @@ class TestProfiler:
     def test_unreadable_file(self):
         with pytest.raises(DocumentReadError):
             ProfiledPdf(b"%PDF-1.7 not really")
+
+    def test_reads_a_table_from_word_positions(self):
+        with ProfiledPdf(make_rich_pdf([table_page()])) as pdf:
+            page = pdf.profile(0)
+            layout = pdf.layout(0)
+        [table] = page.grids
+        assert table.rows == tuple(OFFICE) and page.tabular_lines == 0
+        assert layout is not None and layout.lines[0].text == "Office supplies"
+
+    def test_the_lines_of_a_ruled_table_are_its_borders_not_a_drawing(self):
+        with ProfiledPdf(make_rich_pdf([table_page(lines=cell_borders()), PdfPageSpec(lines=cell_borders())])) as pdf:
+            table, drawing = pdf.profile(0), pdf.profile(1)
+        assert table.grids[0].ruled and table.grids[0].rows == tuple(OFFICE)
+        assert (table.table_paths, table.vector_paths) == (31, 0)
+        assert decide_page(table).kind is ContentKind.TABLE
+        assert decide_page(drawing).kind is ContentKind.GRAPHICS  # the same lines with no text
+
+    def test_objects_inside_a_form_are_measured_on_the_page(self):
+        spec = PdfPageSpec(images=[(0, 0, 200, 100)], lines=[(0, 0, 300, 0)], form=(0.5, 100, 300))
+        with ProfiledPdf(make_rich_pdf([spec])) as pdf:
+            page = pdf.profile(0)
+        assert page.images[0].box == pytest.approx((100, 300, 200, 350))
+        assert page.vector_paths == 1
+
+    def test_a_rotated_page_is_not_read_for_tables(self):
+        with ProfiledPdf(make_rich_pdf([table_page(rotation=90)])) as pdf:
+            page = pdf.profile(0)
+            assert pdf.layout(0) is None
+        assert page.grids == () and page.tabular_lines == 4
+        assert decide_page(page).kind is ContentKind.TABLE_LAYOUT
 
 
 class TestRoutedPdfLoader:
@@ -248,6 +365,27 @@ class TestRoutedPdfLoader:
     def test_page_limit_still_applies(self):
         with pytest.raises(DocumentTooLargeError):
             routed(max_pages=2).load(SourceFile("m.pdf", mixed_pdf()))
+
+    def test_tables_and_columns_are_read_locally(self):
+        pdf_bytes = make_rich_pdf([table_page(lines=cell_borders()), columns_page()])
+        items = routed().load(SourceFile("t.pdf", pdf_bytes))
+        assert [(i.label, i.content_type, i.markdown) for i in items] == [
+            ("page 1", ContentType.TEXT, "Office supplies"),
+            (
+                "page 1, table 1",
+                ContentType.TABLE,
+                "| Item | Qty | Price |\n| --- | --- | --- |\n| Paper | 12 | 4.50 |\n"
+                "| Toner | 2 | 61.00 |\n| Stapler | 1 | 9.90 |",
+            ),
+            ("page 2", ContentType.TEXT, "Annual review"),
+            (
+                "page 2",
+                ContentType.TEXT,
+                "Sales grew in all four regions\nthis year, led by the north.\n\nThe team opened two offices\n\n"
+                "Next year the board plans to\ninvest in the warehouse and\nfaster delivery for customers\n"
+                "in the south of the country.",
+            ),
+        ]
 
     def test_split(self):
         loader = routed(pages_per_chunk=10)

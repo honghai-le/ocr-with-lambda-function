@@ -127,6 +127,20 @@ class TestRoutingScore:
         assert required_route(ContentKind.TEXT) is Route.LOCAL
         assert required_route(ContentKind.TEXT_WITH_IMAGES) is Route.LOCAL_WITH_FIGURES
         assert required_route(ContentKind.CHART) is Route.VISION
+        # Born-digital tables and columns are rebuilt locally; layouts the code cannot split are not.
+        assert required_route(ContentKind.TABLE) is Route.LOCAL
+        assert required_route(ContentKind.COLUMNS) is Route.LOCAL
+        assert required_route(ContentKind.TABLE_LAYOUT) is Route.VISION
+
+    def test_a_table_read_as_plain_text_loses_its_structure(self):
+        def outcome(kind, route):
+            unit = PlanUnit("page 1", kind, route, "why", page=1)
+            return RoutingCase("d.pdf", ContentKind.TABLE, unit).outcome
+
+        assert outcome(ContentKind.TABLE, Route.LOCAL) == "correct"
+        assert outcome(ContentKind.TEXT, Route.LOCAL) == "under"
+        assert outcome(ContentKind.TEXT_WITH_IMAGES, Route.LOCAL_WITH_FIGURES) == "under"
+        assert outcome(ContentKind.TABLE_LAYOUT, Route.VISION) == "over"
 
     def test_under_and_over_routing(self):
         def case(expected, kind, route):

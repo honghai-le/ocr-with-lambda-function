@@ -2,7 +2,7 @@
 
     python scripts/make_eval_example.py eval/example
 
-Writes report.pdf (8 pages, one of each kind), flows.xlsx (table, chart, flowchart),
+Writes report.pdf (10 pages, every kind), flows.xlsx (table, chart, flowchart),
 their expected Markdown and manifest.json. The files are synthetic, so the expected
 output is exact; use the set to try the evaluator, then label your own documents
 the same way (see src/evaluation/README.md).
@@ -34,6 +34,29 @@ PROSE = prose_lines(18)
 CHART = [("Q1", 120), ("Q2", 80), ("Q3", 150), ("Q4", 110)]
 TABLE = [("Item", "Qty", "Price"), ("Paper", "12", "4.50"), ("Toner", "2", "61.00"), ("Stapler", "1", "9.90")]
 FLOW = ["Receive order", "Check stock", "Ship parcel"]
+LEFT = [
+    "Sales grew in all four regions",
+    "this year, led by the north and",
+    "the new online shop in spring.",
+    "Costs rose more slowly than",
+    "sales, so the margin improved.",
+    "",
+    "The team opened two offices",
+    "and hired forty new people",
+    "for support and logistics.",
+]
+RIGHT = [
+    "Next year the board plans to",
+    "invest in the warehouse and in",
+    "faster delivery for customers",
+    "in the south, where orders grew",
+    "the most during the last year.",
+    "",
+    "The budget for the plan was",
+    "approved at the annual meeting",
+    "held in the first week of May.",
+]
+RATES = [("Region", "Days", "Cost"), ("North", "2", "4.90"), ("South", "3", "6.50"), ("West", "5", "8.00")]
 
 
 def report_pdf() -> bytes:
@@ -54,6 +77,16 @@ def report_pdf() -> bytes:
         rects=boxes,
         lines=[line for (x, y, w, h) in boxes[:-1] for line in _arrow(x + w, y + h / 2, x + 180, y + h / 2)],
     )
+    columns = PdfPageSpec(
+        texts=[(72, 740, "Annual review")]
+        + [(x, 700 - i * 14, line) for x, side in ((72, LEFT), (320, RIGHT)) for i, line in enumerate(side) if line]
+    )
+    edges, tops = (72, 220, 320, 420), [700 - r * 24 for r in range(len(RATES) + 1)]
+    rates = PdfPageSpec(
+        texts=[(72, 740, "Shipping rates")]
+        + [(x + 6, top - 16, cell) for row, top in zip(RATES, tops) for x, cell in zip(edges, row)],
+        lines=[(edges[0], y, edges[-1], y) for y in tops] + [(x, tops[-1], x, tops[0]) for x in edges],
+    )
     return make_rich_pdf(
         [
             PdfPageSpec(texts=PROSE),  # 1 text
@@ -61,9 +94,11 @@ def report_pdf() -> bytes:
             PdfPageSpec(),  # 3 blank
             PdfPageSpec(texts=PROSE[:8], images=[(150, 150, 300, 220)]),  # 4 text with a photo
             chart,  # 5 chart drawn with vectors
-            table,  # 6 table laid out in columns
+            table,  # 6 table laid out in columns, no lines
             flow,  # 7 flowchart drawn with vectors
             PdfPageSpec(images=[(0, 0, 612, 792)], invisible_texts=[(72, 700, "Scanned contract page")]),  # 8
+            columns,  # 9 text in two columns
+            rates,  # 10 table with ruling lines
         ]
     )
 
@@ -79,6 +114,8 @@ def report_gold() -> str:
     table = "\n".join(f"| {' | '.join(row)} |" for row in TABLE[1:])
     edges = "\n".join(f"    s{i} --> s{i + 1}" for i in range(len(FLOW) - 1))
     nodes = "\n".join(f'    s{i}["{label}"]' for i, label in enumerate(FLOW))
+    left, right = ("\n".join(side) for side in (LEFT, RIGHT))
+    rates = "\n".join(f"| {' | '.join(row)} |" for row in RATES[1:])
     return f"""{prose}
 
 {photo_text}
@@ -104,6 +141,18 @@ flowchart LR
 ```
 
 Scanned contract page
+
+Annual review
+
+{left}
+
+{right}
+
+Shipping rates
+
+| {' | '.join(RATES[0])} |
+| --- | --- | --- |
+{rates}
 """
 
 
@@ -176,6 +225,8 @@ def main(target: Path) -> None:
                     "6": "table",
                     "7": "diagram",
                     "8": "scanned",
+                    "9": "columns",
+                    "10": "table",
                 },
                 "gold": "gold/report.md",
             },

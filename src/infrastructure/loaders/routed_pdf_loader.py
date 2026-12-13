@@ -4,11 +4,13 @@
 2. Classify each page with the rules in domain.routing.
 3. Route it:
    - skip           blank pages
-   - local          born-digital text, read from the text layer
-   - local+figures  text read locally, each figure cropped and sent to Claude
+   - local          born-digital text, read from the text layer; born-digital tables
+                    rebuilt as Markdown tables and text columns read column by column,
+                    both from word positions (domain.layout)
+   - local+figures  the same, plus each figure cropped and sent to Claude
                     (Azure AI Search does the same: native text, plus OCR of the images only)
-   - vision         scans, charts, diagrams, tables and complex layouts go to Claude,
-                    consecutive pages in one request so it keeps cross-page context
+   - vision         scans, charts, diagrams and layouts the code cannot split reliably go
+                    to Claude, consecutive pages in one request so it keeps cross-page context
 
 If PDFium cannot read a file that pypdf can, every page goes to Claude as before.
 """
@@ -22,16 +24,20 @@ from collections.abc import Iterator
 from pypdfium2 import PdfiumError
 
 from application.ports import WorkItem
+from domain.composition import markdown_table
 from domain.errors import DocumentReadError
+from domain.layout import Layout, column_texts, stream_text
 from domain.models import ContentType, FileType, Segment, SourceFile, VisualInput, VisualKind
 from domain.routing import (
     Box,
+    ContentKind,
     DocumentPlan,
     PageProfile,
     PlacedImage,
     PlanUnit,
     Route,
     RoutingThresholds,
+    classify_grid,
     decide_page,
 )
 from infrastructure.loaders.image_normalizer import ImageNormalizer
@@ -105,8 +111,10 @@ class RoutedPdfLoader:
                 run_start = None
             if unit.route is Route.SKIP:
                 continue
-            text = pdf.text(index)
-            if text:
+            layout = pdf.layout(index)
+            if layout is not None:
+                items.extend(layout_segments(layout, unit.label, self._thresholds))
+            elif text := pdf.text(index):
                 items.append(Segment(ContentType.TEXT, text, label=unit.label))
             if unit.route is Route.LOCAL_WITH_FIGURES:
                 items.extend(self._figures(pdf, index, profile, unit))
@@ -124,6 +132,29 @@ class RoutedPdfLoader:
                     frame.data,
                     label=f"{unit.label}, figure {number}",
                 )
+
+
+def layout_segments(layout: Layout, label: str, thresholds: RoutingThresholds = RoutingThresholds()) -> list[Segment]:
+    """A page with tables or text columns, top to bottom: the text between grids in
+    content-stream order, each table as a Markdown table, each set of columns column by
+    column."""
+    segments: list[Segment] = []
+
+    def add_text(text: str) -> None:
+        if text.strip():
+            segments.append(Segment(ContentType.TEXT, text.strip(), label=label))
+
+    start = tables = 0
+    for grid in layout.grids:
+        add_text(stream_text(layout.lines[start : grid.first_line]))
+        if classify_grid(grid, thresholds) is ContentKind.COLUMNS:
+            add_text("\n\n".join(column_texts(grid)))
+        else:
+            tables += 1
+            segments.append(Segment(ContentType.TABLE, markdown_table(grid.rows), label=f"{label}, table {tables}"))
+        start = grid.last_line + 1
+    add_text(stream_text(layout.lines[start:]))
+    return segments
 
 
 def _largest_image_in(box: Box, images: tuple[PlacedImage, ...]) -> PlacedImage | None:

@@ -363,10 +363,11 @@ _ROUTE_RANK = {Route.SKIP: 0, Route.LOCAL: 1, Route.LOCAL_WITH_FIGURES: 2, Route
 
 
 def required_route(kind: ContentKind) -> Route:
-    """The cheapest route that still reads a page of this kind completely."""
+    """The cheapest route that still reads a page of this kind completely. Born-digital
+    tables and text columns are rebuilt locally from word positions."""
     if kind is ContentKind.BLANK:
         return Route.SKIP
-    if kind is ContentKind.TEXT:
+    if kind in (ContentKind.TEXT, ContentKind.TABLE, ContentKind.COLUMNS):
         return Route.LOCAL
     if kind is ContentKind.TEXT_WITH_IMAGES:
         return Route.LOCAL_WITH_FIGURES
@@ -385,7 +386,16 @@ class RoutingCase:
 
     @property
     def outcome(self) -> str:
-        """"correct", "under" (content can be lost) or "over" (money spent for nothing)."""
+        """"correct", "under" (content can be lost) or "over" (money spent for nothing).
+
+        A table read locally as plain text is under-routed even though its route is
+        right: its rows and columns are lost."""
+        if (
+            self.expected is ContentKind.TABLE
+            and self.predicted.route in (Route.LOCAL, Route.LOCAL_WITH_FIGURES)
+            and self.predicted.kind is not ContentKind.TABLE
+        ):
+            return "under"
         delta = _ROUTE_RANK[self.predicted.route] - _ROUTE_RANK[self.required]
         return "correct" if delta == 0 else ("under" if delta < 0 else "over")
 
