@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol, Union
 
 from domain.models import Segment, SourceFile, VisualInput
+from domain.routing import DocumentPlan
 
 # A loader returns content it could extract locally (Segment) or content the
 # vision model must read (VisualInput), in document order.
@@ -23,6 +24,12 @@ class DocumentLoader(Protocol):
 
         Used when the model's output for one input would exceed its token limit.
         """
+        ...
+
+
+class DocumentPlanner(Protocol):
+    def plan(self, source: SourceFile) -> DocumentPlan:
+        """Say how each part of the file would be read, without reading it (no model call)."""
         ...
 
 

@@ -5,6 +5,10 @@ maps to a model ID that can itself be overridden, so a new model release needs a
 configuration change, not a code change.
 
 OCR_FALLBACK ("textract" or "none") picks what reads the file when Claude fails.
+
+CONTENT_ROUTING ("auto" or "off") decides whether PDF pages are classified first, so
+only the pages that need a vision model are sent to Claude. CHART_FORMAT ("table" or
+"chartjs") is how charts read from a workbook's own XML are written. See src/README.md.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ DEFAULT_MODEL_IDS = {
 }
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 FALLBACK_ENGINES = ("textract", "none")
+CONTENT_ROUTING_MODES = ("auto", "off")
+CHART_FORMATS = ("table", "chartjs")
 
 
 class ConfigurationError(ValueError):
@@ -48,6 +54,8 @@ class Settings:
     ocr_fallback: str = "textract"
     fallback_cooldown_seconds: int = 60
     textract_region: str | None = None
+    content_routing: str = "auto"
+    chart_format: str = "table"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -66,6 +74,9 @@ class Settings:
         ocr_fallback = env.get("OCR_FALLBACK", "textract").strip().lower()
         if ocr_fallback not in FALLBACK_ENGINES:
             raise ConfigurationError(f"OCR_FALLBACK must be one of {FALLBACK_ENGINES}, got '{ocr_fallback}'.")
+
+        content_routing = _choice(env, "CONTENT_ROUTING", "auto", CONTENT_ROUTING_MODES)
+        chart_format = _choice(env, "CHART_FORMAT", "table", CHART_FORMATS)
 
         return cls(
             model_flag=model_flag,
@@ -90,7 +101,16 @@ class Settings:
             ocr_fallback=ocr_fallback,
             fallback_cooldown_seconds=_int(env, "FALLBACK_COOLDOWN_SECONDS", 60, minimum=0),
             textract_region=env.get("TEXTRACT_REGION") or None,
+            content_routing=content_routing,
+            chart_format=chart_format,
         )
+
+
+def _choice(env: Mapping[str, str], name: str, default: str, choices: tuple[str, ...]) -> str:
+    value = (env.get(name) or default).strip().lower()
+    if value not in choices:
+        raise ConfigurationError(f"{name} must be one of {choices}, got '{value}'.")
+    return value
 
 
 def _int(env: Mapping[str, str], name: str, default: int, *, minimum: int = 1) -> int:

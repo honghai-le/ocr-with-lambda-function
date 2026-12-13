@@ -227,3 +227,7 @@ __marimo__/
 
 # PyCharm project settings
 .idea/
+
+# Evaluation sets built by scripts/make_eval_example.py and saved model outputs
+eval/example/
+eval/outputs/
